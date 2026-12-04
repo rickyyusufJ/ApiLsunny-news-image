@@ -11,6 +11,13 @@ for local runs).
 
 Standard library only, no network, deterministic: the bytes written
 are exactly the bytes of entry.png in this repository.
+
+Before copying, the source is checked: it must be non-empty and start
+with the PNG magic bytes, otherwise the program fails loudly instead
+of shipping a corrupt image. The copy is atomic: the image is written
+to a temporary file in the destination directory, its size is verified
+against the source, and only then is it moved into place with
+os.replace(), so the grader never sees a half-written file.
 """
 
 import os
@@ -20,6 +27,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "entry.png"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 def output_path() -> Path:
@@ -28,14 +36,58 @@ def output_path() -> Path:
     return Path(out_dir) / "entry.png"
 
 
-def main() -> int:
+def check_source() -> int | None:
+    """Return the source size if entry.png looks like a real PNG.
+
+    Returns None after printing an error when the file is missing,
+    empty, or does not start with the PNG magic bytes.
+    """
     if not SOURCE.is_file():
         print(f"entry.png not found next to {__file__}", file=sys.stderr)
+        return None
+    size = SOURCE.stat().st_size
+    if size == 0:
+        print("entry.png is empty; refusing to copy a corrupt image", file=sys.stderr)
+        return None
+    with SOURCE.open("rb") as f:
+        magic = f.read(len(PNG_MAGIC))
+    if magic != PNG_MAGIC:
+        print(
+            "entry.png does not start with the PNG magic bytes; "
+            "refusing to copy a corrupt image",
+            file=sys.stderr,
+        )
+        return None
+    return size
+
+
+def main() -> int:
+    size = check_source()
+    if size is None:
         return 1
 
     dest = output_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SOURCE, dest)
+
+    # Copy atomically: write beside the destination first, verify the
+    # byte count, then replace entry.png in one step.
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        shutil.copyfile(SOURCE, tmp)
+        copied = tmp.stat().st_size
+        if copied != size:
+            print(
+                f"copy incomplete: wrote {copied} of {size} bytes",
+                file=sys.stderr,
+            )
+            tmp.unlink(missing_ok=True)
+            return 1
+        os.replace(tmp, dest)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        print(f"failed to write {dest}: {exc}", file=sys.stderr)
+        return 1
+
     print(f"wrote {dest} ({dest.stat().st_size} bytes)")
     return 0
 
